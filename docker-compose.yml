@@ -5,14 +5,14 @@ services:
     command: --default-authentication-plugin=mysql_native_password --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     environment:
       MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env}
-      MYSQL_DATABASE: ${DB_NAME:-bva_attendance}
-      MYSQL_USER: ${DB_USER:-bva}
+      MYSQL_DATABASE: bva_attendance
+      MYSQL_USER: bva_att
       MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       TZ: Africa/Addis_Ababa
-    ports:
-      - '127.0.0.1:${DB_HOST_PORT:-3313}:3306'
     volumes:
       - mysql-data:/var/lib/mysql
+    ports:
+      - '127.0.0.1:${DB_HOST_PORT:-3313}:3306'
     healthcheck:
       test: ['CMD', 'mysqladmin', 'ping', '-h', 'localhost', '-u', 'root', '-p${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env}']
       interval: 10s
@@ -22,14 +22,16 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ['redis-server', '--appendonly', 'yes']
-    volumes:
-      - redis-data:/data
+    command: ['sh', '-c', 'redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"']
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     healthcheck:
-      test: ['CMD', 'redis-cli', 'ping']
+      test: ['CMD', 'sh', '-c', 'redis-cli -a "$$REDIS_PASSWORD" ping | grep -q PONG']
       interval: 10s
       timeout: 5s
       retries: 5
+    volumes:
+      - redis-data:/data
 
   backend:
     build:
@@ -48,13 +50,13 @@ services:
       TZ: Africa/Addis_Ababa
       DB_HOST: db
       DB_PORT: 3306
-      DB_USER: ${DB_USER:-bva}
+      DB_USER: bva_att
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
-      DB_NAME: ${DB_NAME:-bva_attendance}
+      DB_NAME: bva_attendance
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
       JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
       JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-7d}
-      REDIS_URL: redis://redis:6379
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379
       ENABLE_API_DOCS: 'false'
       TRUST_PROXY: ${TRUST_PROXY:-1}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
@@ -90,7 +92,7 @@ services:
     ports:
       - '127.0.0.1:${WEB_PORT:-8080}:8080'
     healthcheck:
-      test: ['CMD', 'wget', '-qO-', 'http://localhost:8080/']
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8080/']
       interval: 30s
       timeout: 5s
       retries: 3

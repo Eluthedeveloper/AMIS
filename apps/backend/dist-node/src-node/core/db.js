@@ -41,14 +41,14 @@ const config_1 = require("./config");
 exports.pool = (0, promise_1.createPool)({
     host: (0, config_1.env)('DB_HOST', 'localhost'),
     port: Number((0, config_1.env)('DB_PORT', '3306')),
-    user: (0, config_1.env)('DB_USER', 'bva'),
-    password: (0, config_1.env)('DB_PASSWORD', 'bva_password'),
+    user: (0, config_1.env)('DB_USER', process.env.NODE_ENV === 'production' ? '' : 'bva_att'),
+    password: (0, config_1.env)('DB_PASSWORD', process.env.NODE_ENV === 'production' ? '' : 'bva_password'),
     database: (0, config_1.env)('DB_NAME', 'bva_attendance'),
     connectionLimit: 10,
     timezone: 'Z',
     dateStrings: false,
     enableKeepAlive: true,
-    allowPublicKeyRetrieval: (0, config_1.env)('DB_ALLOW_PUBLIC_KEY_RETRIEVAL', 'true') !== 'false',
+    allowPublicKeyRetrieval: (0, config_1.env)('DB_ALLOW_PUBLIC_KEY_RETRIEVAL', 'false') === 'true',
 });
 exports.db = (0, mysql2_1.drizzle)(exports.pool, { schema, mode: 'default' });
 //# sourceMappingURL=db.js.map

@@ -11,14 +11,12 @@ export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [resetToken, setResetToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setMessage(null);
-    setResetToken(null);
     setLoading(true);
     try {
       const result = await authService.forgotPassword(email.trim());
@@ -26,7 +24,6 @@ export default function ForgotPasswordPage() {
         result.message ||
           'If an account exists for this email, a password reset link has been generated.',
       );
-      if (result.resetToken) setResetToken(result.resetToken);
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -48,17 +45,6 @@ export default function ForgotPasswordPage() {
         {message && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-sm text-emerald-700">
             {message}
-          </div>
-        )}
-        {resetToken && (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-4 text-xs text-slate-600 dark:text-slate-300">
-            <p className="font-medium text-slate-800 dark:text-slate-100">Development reset link</p>
-            <Link
-              to={`/reset-password?token=${encodeURIComponent(resetToken)}`}
-              className="mt-2 block break-all font-medium text-slate-900 dark:text-slate-100 underline decoration-slate-300 underline-offset-4 hover:decoration-slate-900"
-            >
-              /reset-password?token={resetToken.slice(0, 24)}…
-            </Link>
           </div>
         )}
         {error && (

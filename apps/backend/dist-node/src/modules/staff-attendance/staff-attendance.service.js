@@ -9,6 +9,19 @@ const ids_1 = require("../../common/utils/ids");
 const time_1 = require("../../common/utils/time");
 const sha256 = (v) => (0, crypto_1.createHash)('sha256').update(v).digest('hex');
 const QR_TTL_SECONDS = 120;
+const DEFAULT_CHECK_IN_FROM = '06:00';
+const DEFAULT_CHECK_IN_UNTIL = '07:30';
+const DEFAULT_CHECK_OUT_FROM = '16:00';
+const DEFAULT_CHECK_OUT_UNTIL = '18:00';
+const checkInFrom = () => (process.env.STAFF_CHECK_IN_FROM ?? DEFAULT_CHECK_IN_FROM).trim();
+const checkInUntil = () => (process.env.STAFF_CHECK_IN_UNTIL ?? DEFAULT_CHECK_IN_UNTIL).trim();
+const checkOutFrom = () => (process.env.STAFF_CHECK_OUT_FROM ?? DEFAULT_CHECK_OUT_FROM).trim();
+const checkOutUntil = () => (process.env.STAFF_CHECK_OUT_UNTIL ?? DEFAULT_CHECK_OUT_UNTIL).trim();
+function to12Hour(hhmm) {
+    const [h, m] = hhmm.split(':').map(Number);
+    const period = h >= 12 ? 'PM' : 'AM';
+    return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${period}`;
+}
 class StaffAttendanceService {
     db;
     settings;
@@ -68,15 +81,54 @@ class StaffAttendanceService {
         await this.db.insert(schema_1.staffQrTokens).values({ id: (0, ids_1.newId)(), tokenHash: sha256(token), expiresAt, createdBy: actorId });
         return { token, payload: `BVA-STAFF:${token}`, expiresAt, ttlSeconds: QR_TTL_SECONDS };
     }
+    async getSchedule(staffId) {
+        const [row] = await this.db.select().from(schema_1.staffSchedules).where((0, drizzle_orm_1.eq)(schema_1.staffSchedules.staffId, staffId)).limit(1);
+        return row ?? null;
+    }
+    async upsertSchedule(staffId, dto, actorId) {
+        const [staff] = await this.db.select({ id: schema_1.staffProfiles.id }).from(schema_1.staffProfiles).where((0, drizzle_orm_1.eq)(schema_1.staffProfiles.id, staffId)).limit(1);
+        if (!staff)
+            throw (0, http_error_1.notFound)('Staff member not found');
+        if ((0, time_1.timeToMinutes)(dto.startTime) >= (0, time_1.timeToMinutes)(dto.endTime)) {
+            throw (0, http_error_1.badRequest)('Start time must be before end time');
+        }
+        const days = Array.from(new Set(dto.workDays && dto.workDays.length ? dto.workDays : [1, 2, 3, 4, 5])).sort((a, b) => a - b);
+        const workDays = days.join(',');
+        const [existing] = await this.db.select().from(schema_1.staffSchedules).where((0, drizzle_orm_1.eq)(schema_1.staffSchedules.staffId, staffId)).limit(1);
+        if (existing) {
+            await this.db.update(schema_1.staffSchedules).set({ startTime: dto.startTime, endTime: dto.endTime, workDays }).where((0, drizzle_orm_1.eq)(schema_1.staffSchedules.id, existing.id));
+        }
+        else {
+            await this.db.insert(schema_1.staffSchedules).values({ id: (0, ids_1.newId)(), staffId, startTime: dto.startTime, endTime: dto.endTime, workDays, createdBy: actorId });
+        }
+        return this.getSchedule(staffId);
+    }
+    async mySchedule(auth) {
+        const staff = await this.myStaff(auth);
+        const settings = await this.settings.get();
+        const dayOfWeek = (0, time_1.localDayOfWeek)(new Date(), settings.timezone);
+        const [row] = await this.db.select().from(schema_1.staffSchedules).where((0, drizzle_orm_1.eq)(schema_1.staffSchedules.staffId, staff.id)).limit(1);
+        if (!row)
+            return { schedule: null, dayOfWeek, isWorkDay: true };
+        const workDays = row.workDays.split(',').map(Number);
+        return { schedule: row, dayOfWeek, isWorkDay: workDays.includes(dayOfWeek) };
+    }
     async checkIn(auth, dto, _meta) {
         const staff = await this.myStaff(auth);
         const settings = await this.settings.get();
-        const date = (0, time_1.localDateString)(new Date(), settings.timezone);
+        const now = new Date();
+        const date = (0, time_1.localDateString)(now, settings.timezone);
         const [existing] = await this.db.select().from(schema_1.staffAttendance).where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(schema_1.staffAttendance.staffId, staff.id), (0, drizzle_orm_1.eq)(schema_1.staffAttendance.attendanceDate, date))).limit(1);
         if (existing?.checkInAt)
             throw (0, http_error_1.conflict)('You have already checked in today.');
+        const minutes = (0, time_1.localTimeMinutes)(now, settings.timezone);
+        if (minutes < (0, time_1.timeToMinutes)(checkInFrom())) {
+            throw (0, http_error_1.badRequest)(`Check-in opens at ${to12Hour(checkInFrom())}.`);
+        }
+        if (minutes > (0, time_1.timeToMinutes)(checkInUntil())) {
+            throw (0, http_error_1.badRequest)(`Check-in is only allowed until ${to12Hour(checkInUntil())}.`);
+        }
         const { geoResult, gpsVerified, qrVerified } = await this.verifyLocation(dto, settings.verificationPolicy, settings.requireGps, settings.requireQr, auth.userId);
-        const now = new Date();
         const id = existing?.id ?? (0, ids_1.newId)();
         if (existing) {
             await this.db.update(schema_1.staffAttendance).set({ checkInAt: now, status: 'CHECKED_IN', gpsVerified, qrVerified, checkInLatitude: dto.latitude != null ? String(dto.latitude) : null, checkInLongitude: dto.longitude != null ? String(dto.longitude) : null, checkInAccuracy: dto.accuracy != null ? String(dto.accuracy) : null, checkInDistanceMeters: geoResult ? String(geoResult.distanceMeters) : null }).where((0, drizzle_orm_1.eq)(schema_1.staffAttendance.id, existing.id));
@@ -90,14 +142,21 @@ class StaffAttendanceService {
     async checkOut(auth, dto, _meta) {
         const staff = await this.myStaff(auth);
         const settings = await this.settings.get();
-        const date = (0, time_1.localDateString)(new Date(), settings.timezone);
+        const now = new Date();
+        const date = (0, time_1.localDateString)(now, settings.timezone);
         const [existing] = await this.db.select().from(schema_1.staffAttendance).where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(schema_1.staffAttendance.staffId, staff.id), (0, drizzle_orm_1.eq)(schema_1.staffAttendance.attendanceDate, date))).limit(1);
         if (!existing?.checkInAt)
             throw (0, http_error_1.badRequest)('You must check in before checking out.');
         if (existing.checkOutAt)
             throw (0, http_error_1.conflict)('You have already checked out today.');
+        const minutes = (0, time_1.localTimeMinutes)(now, settings.timezone);
+        if (minutes < (0, time_1.timeToMinutes)(checkOutFrom())) {
+            throw (0, http_error_1.badRequest)(`Check-out opens at ${to12Hour(checkOutFrom())}.`);
+        }
+        if (minutes > (0, time_1.timeToMinutes)(checkOutUntil())) {
+            throw (0, http_error_1.badRequest)(`Check-out closes at ${to12Hour(checkOutUntil())}.`);
+        }
         const { geoResult, gpsVerified, qrVerified } = await this.verifyLocation(dto, settings.verificationPolicy, settings.requireGps, settings.requireQr, auth.userId);
-        const now = new Date();
         await this.db.update(schema_1.staffAttendance).set({ checkOutAt: now, status: 'CHECKED_OUT', gpsVerified: existing.gpsVerified || gpsVerified, qrVerified: existing.qrVerified || qrVerified, checkOutLatitude: dto.latitude != null ? String(dto.latitude) : null, checkOutLongitude: dto.longitude != null ? String(dto.longitude) : null, checkOutDistanceMeters: geoResult ? String(geoResult.distanceMeters) : null }).where((0, drizzle_orm_1.eq)(schema_1.staffAttendance.id, existing.id));
         await this.db.insert(schema_1.staffAttendanceEvents).values({ id: (0, ids_1.newId)(), attendanceId: existing.id, eventType: 'CHECK_OUT', actorId: auth.userId, metadata: JSON.stringify({ gpsVerified, qrVerified }) });
         return this.getMineByDate(auth, date);

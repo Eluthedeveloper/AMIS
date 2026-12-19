@@ -6,11 +6,15 @@ const container_1 = require("../core/container");
 const helpers_1 = require("../core/helpers");
 const pagination_dto_1 = require("../../src/common/dto/pagination.dto");
 const geolocation_dto_1 = require("../../src/modules/geolocation/geolocation.dto");
+const errors_1 = require("../core/errors");
 const ADMIN = { roles: ['SUPER_ADMIN', 'ADMIN'] };
+const TEACHER = { roles: ['TEACHER'] };
 const geolocationRoutes = async (app) => {
-    app.post('/geolocation/verify', async (request) => {
+    app.post('/geolocation/verify', { config: { ...TEACHER, rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request) => {
         const dto = await (0, validation_1.parseDto)(geolocation_dto_1.VerifyLocationDto, request.body);
         const user = (0, helpers_1.currentUser)(request);
+        if (!user.teacherId)
+            throw (0, errors_1.forbidden)('No teacher profile linked to this account');
         let classroomId = dto.classroomId;
         if (dto.scheduleId) {
             const schedule = await container_1.services.schedules.getById(dto.scheduleId);
@@ -22,7 +26,7 @@ const geolocationRoutes = async (app) => {
             accuracy: dto.accuracy,
             classroomId,
         });
-        if (user.teacherId && !result.skipped) {
+        if (!result.skipped) {
             await container_1.services.geo.record({
                 teacherId: user.teacherId,
                 scheduleId: dto.scheduleId,

@@ -71,9 +71,14 @@ const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');expo
    * Atomically consumes a valid token. Returns the classroom id on success.
    * Throws on invalid, expired, wrong-lecture or replayed tokens.
    */
-  async consume(token: string, scheduleId: string, actorId?: string): Promise<string> {
+  async consume(
+    token: string,
+    scheduleId: string,
+    actorId?: string,
+    executor: Database = this.db,
+  ): Promise<string> {
     const normalized = token.startsWith('BVA:') ? token.slice(4) : token;
-    const [row] = await this.db
+    const [row] = await executor
       .select()
       .from(qrTokens)
       .where(and(eq(qrTokens.tokenHash, sha256(normalized)), eq(qrTokens.scheduleId, scheduleId)))
@@ -82,11 +87,13 @@ const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');expo
     if (row.usedAt) throw conflict('QR token has already been used');
     if (row.expiresAt.getTime() < Date.now()) throw badRequest('QR token has expired');
 
-    const result = await this.db
+    const result = (await executor
       .update(qrTokens)
       .set({ usedAt: new Date(), usedBy: actorId })
-      .where(and(eq(qrTokens.id, row.id), isNull(qrTokens.usedAt)));
-    if (!result[0].affectedRows) {
+      .where(and(eq(qrTokens.id, row.id), isNull(qrTokens.usedAt)))) as unknown as [
+      { affectedRows?: number },
+    ];
+    if (!result[0]?.affectedRows) {
       throw conflict('QR token has already been used');
     }
     return row.classroomId;

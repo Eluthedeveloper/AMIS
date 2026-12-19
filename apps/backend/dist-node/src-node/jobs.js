@@ -70,7 +70,7 @@ function startJobs(log) {
                 const missed = await container_1.services.attendance.processMissedLectures();
                 const signOuts = await container_1.services.attendance.processMissingSignOuts();
                 if (missed.marked > 0 || signOuts.marked > 0) {
-                    log.info(`Attendance monitor: ${missed.marked} missed lecture(s), ${signOuts.marked} missing sign-out(s) for ${missed.date}`);
+                    log.info(`Attendance monitor: ${missed.marked} missed lecture(s), ${signOuts.marked} missing sign-out(s) for ${missed.dates.join(', ')}`);
                 }
             });
         }

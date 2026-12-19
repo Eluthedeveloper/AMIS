@@ -69,9 +69,9 @@ class QrService {
             return { valid: false, message: 'QR token has expired' };
         return { valid: true, classroomId: row.classroomId, expiresAt: row.expiresAt };
     }
-    async consume(token, scheduleId, actorId) {
+    async consume(token, scheduleId, actorId, executor = this.db) {
         const normalized = token.startsWith('BVA:') ? token.slice(4) : token;
-        const [row] = await this.db
+        const [row] = await executor
             .select()
             .from(schema_1.qrTokens)
             .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(schema_1.qrTokens.tokenHash, sha256(normalized)), (0, drizzle_orm_1.eq)(schema_1.qrTokens.scheduleId, scheduleId)))
@@ -82,11 +82,11 @@ class QrService {
             throw (0, http_error_1.conflict)('QR token has already been used');
         if (row.expiresAt.getTime() < Date.now())
             throw (0, http_error_1.badRequest)('QR token has expired');
-        const result = await this.db
+        const result = (await executor
             .update(schema_1.qrTokens)
             .set({ usedAt: new Date(), usedBy: actorId })
-            .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(schema_1.qrTokens.id, row.id), (0, drizzle_orm_1.isNull)(schema_1.qrTokens.usedAt)));
-        if (!result[0].affectedRows) {
+            .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(schema_1.qrTokens.id, row.id), (0, drizzle_orm_1.isNull)(schema_1.qrTokens.usedAt))));
+        if (!result[0]?.affectedRows) {
             throw (0, http_error_1.conflict)('QR token has already been used');
         }
         return row.classroomId;

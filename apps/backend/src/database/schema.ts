@@ -30,6 +30,16 @@ export const attendanceStatusEnum = mysqlEnum('status', [
   'CANCELLED',
   'PENDING_REVIEW',
 ]);
+export const correctionRequestedStatusEnum = mysqlEnum('requested_status', [
+  'SCHEDULED',
+  'ON_TIME',
+  'LATE',
+  'MISSED',
+  'MISSING_SIGN_OUT',
+  'COMPLETED',
+  'CANCELLED',
+  'PENDING_REVIEW',
+]);
 export const verificationStatusEnum = mysqlEnum('status', ['VERIFIED', 'FAILED', 'SKIPPED']);
 export const correctionStatusEnum = mysqlEnum('status', ['PENDING', 'APPROVED', 'REJECTED', 'INFO_REQUESTED']);
 export const alertStatusEnum = mysqlEnum('status', ['OPEN', 'RESOLVED', 'DISMISSED']);
@@ -92,6 +102,7 @@ export const authSessions = mysqlTable(
   (t) => ({
     tokenIdx: uniqueIndex('auth_sessions_token_idx').on(t.tokenHash),
     userIdx: index('auth_sessions_user_idx').on(t.userId),
+    expiresIdx: index('auth_sessions_expires_at_idx').on(t.expiresAt),
   }),
 );
 
@@ -109,6 +120,7 @@ export const passwordResetTokens = mysqlTable(
   },
   (t) => ({
     tokenIdx: uniqueIndex('password_reset_token_idx').on(t.tokenHash),
+    expiresIdx: index('password_reset_tokens_expires_at_idx').on(t.expiresAt),
   }),
 );
 
@@ -478,7 +490,7 @@ export const attendanceCorrectionRequests = mysqlTable(
       .notNull()
       .references(() => teachers.id, { onDelete: 'cascade' }),
     lectureDate: varchar('lecture_date', { length: 10 }).notNull(),
-    requestedStatus: attendanceStatusEnum.notNull(),
+    requestedStatus: correctionRequestedStatusEnum.notNull(),
     requestedStart: datetime('requested_start'),
     requestedEnd: datetime('requested_end'),
     reason: text('reason').notNull(),
@@ -573,6 +585,7 @@ export const qrTokens = mysqlTable(
   (t) => ({
     tokenIdx: uniqueIndex('qr_token_hash_idx').on(t.tokenHash),
     scheduleIdx: index('qr_schedule_idx').on(t.scheduleId),
+    expiresIdx: index('qr_tokens_expires_at_idx').on(t.expiresAt),
   }),
 );
 
@@ -662,6 +675,7 @@ export const staffQrTokens = mysqlTable(
   },
   (t) => ({
     tokenIdx: uniqueIndex('staff_qr_token_idx').on(t.tokenHash),
+    expiresIdx: index('staff_qr_tokens_expires_at_idx').on(t.expiresAt),
   }),
 );
 

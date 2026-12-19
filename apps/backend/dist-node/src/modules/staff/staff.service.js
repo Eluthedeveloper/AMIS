@@ -72,7 +72,7 @@ class StaffService {
         const passwordHash = await argon2.hash(dto.password || 'ChangeMe123!');
         await this.db.insert(schema_1.users).values({ id: userId, email, passwordHash, fullName: dto.fullName, role: 'STAFF', status: 'ACTIVE', phone: dto.phone ?? null, mustChangePassword: true });
         const staffId = (0, ids_1.newId)();
-        await this.db.insert(schema_1.staffProfiles).values({ id: staffId, userId, employeeId, departmentId: dto.departmentId ?? null, phone: dto.phone ?? null, position: dto.position ?? null, status: 'ACTIVE' });
+        await this.db.insert(schema_1.staffProfiles).values({ id: staffId, userId, employeeId, departmentId: dto.departmentId || null, phone: dto.phone || null, position: dto.position || null, status: 'ACTIVE' });
         const [created] = await this.baseSelect().where((0, drizzle_orm_1.eq)(schema_1.staffProfiles.id, staffId)).limit(1);
         return created;
     }
@@ -80,10 +80,27 @@ class StaffService {
         const [profile] = await this.db.select().from(schema_1.staffProfiles).where((0, drizzle_orm_1.eq)(schema_1.staffProfiles.id, id)).limit(1);
         if (!profile)
             throw (0, http_error_1.notFound)('Staff member not found');
-        if (dto.fullName !== undefined || dto.phone !== undefined) {
-            await this.db.update(schema_1.users).set({ fullName: dto.fullName, phone: dto.phone }).where((0, drizzle_orm_1.eq)(schema_1.users.id, profile.userId));
+        const userPatch = {};
+        if (dto.fullName !== undefined)
+            userPatch.fullName = dto.fullName;
+        if (dto.phone !== undefined)
+            userPatch.phone = dto.phone;
+        if (Object.keys(userPatch).length) {
+            await this.db.update(schema_1.users).set(userPatch).where((0, drizzle_orm_1.eq)(schema_1.users.id, profile.userId));
         }
-        await this.db.update(schema_1.staffProfiles).set({ departmentId: dto.departmentId, phone: dto.phone, position: dto.position, status: dto.status }).where((0, drizzle_orm_1.eq)(schema_1.staffProfiles.id, id));
+        const staffPatch = {};
+        if (dto.departmentId !== undefined)
+            staffPatch.departmentId = dto.departmentId;
+        if (dto.phone !== undefined)
+            staffPatch.phone = dto.phone;
+        if (dto.position !== undefined)
+            staffPatch.position = dto.position;
+        if (dto.status !== undefined) {
+            staffPatch.status = dto.status;
+        }
+        if (Object.keys(staffPatch).length) {
+            await this.db.update(schema_1.staffProfiles).set(staffPatch).where((0, drizzle_orm_1.eq)(schema_1.staffProfiles.id, id));
+        }
         const [updated] = await this.baseSelect().where((0, drizzle_orm_1.eq)(schema_1.staffProfiles.id, id)).limit(1);
         return updated;
     }

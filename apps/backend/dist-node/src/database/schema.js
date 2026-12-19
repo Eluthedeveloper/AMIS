@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.lectureSchedulesRelations = exports.teachersRelations = exports.usersRelations = exports.auditLogs = exports.schoolSettings = exports.notifications = exports.staffQrTokens = exports.staffAttendanceEvents = exports.staffAttendance = exports.staffProfiles = exports.qrTokens = exports.substituteAssignments = exports.missedLectureAlerts = exports.attendanceCorrectionRequests = exports.gpsVerificationRecords = exports.lectureAttendanceEvents = exports.lectureAttendance = exports.lectureScheduleVersions = exports.lectureSchedules = exports.teacherSubjectAssignments = exports.teachers = exports.classrooms = exports.campuses = exports.subjects = exports.sections = exports.grades = exports.semesters = exports.academicYears = exports.departments = exports.passwordResetTokens = exports.authSessions = exports.users = exports.verificationPolicyEnum = exports.staffAttendanceStatusEnum = exports.scheduleStatusEnum = exports.alertStatusEnum = exports.correctionStatusEnum = exports.verificationStatusEnum = exports.attendanceStatusEnum = exports.accountStatusEnum = exports.userRoleEnum = void 0;
+exports.lectureSchedulesRelations = exports.teachersRelations = exports.usersRelations = exports.auditLogs = exports.schoolSettings = exports.notifications = exports.staffSchedules = exports.staffQrTokens = exports.staffAttendanceEvents = exports.staffAttendance = exports.staffProfiles = exports.qrTokens = exports.substituteAssignments = exports.missedLectureAlerts = exports.attendanceCorrectionRequests = exports.gpsVerificationRecords = exports.lectureAttendanceEvents = exports.lectureAttendance = exports.lectureScheduleVersions = exports.lectureSchedules = exports.teacherSubjectAssignments = exports.teachers = exports.classrooms = exports.campuses = exports.subjects = exports.sections = exports.grades = exports.semesters = exports.academicYears = exports.departments = exports.passwordResetTokens = exports.authSessions = exports.users = exports.verificationPolicyEnum = exports.staffAttendanceStatusEnum = exports.scheduleStatusEnum = exports.alertStatusEnum = exports.correctionStatusEnum = exports.verificationStatusEnum = exports.correctionRequestedStatusEnum = exports.attendanceStatusEnum = exports.accountStatusEnum = exports.userRoleEnum = void 0;
 const drizzle_orm_1 = require("drizzle-orm");
 const mysql_core_1 = require("drizzle-orm/mysql-core");
 const id = () => (0, mysql_core_1.varchar)('id', { length: 36 }).primaryKey();
@@ -9,6 +9,16 @@ const updatedAt = () => (0, mysql_core_1.timestamp)('updated_at').defaultNow().o
 exports.userRoleEnum = (0, mysql_core_1.mysqlEnum)('role', ['SUPER_ADMIN', 'ADMIN', 'TEACHER', 'STAFF']);
 exports.accountStatusEnum = (0, mysql_core_1.mysqlEnum)('status', ['ACTIVE', 'INACTIVE', 'SUSPENDED']);
 exports.attendanceStatusEnum = (0, mysql_core_1.mysqlEnum)('status', [
+    'SCHEDULED',
+    'ON_TIME',
+    'LATE',
+    'MISSED',
+    'MISSING_SIGN_OUT',
+    'COMPLETED',
+    'CANCELLED',
+    'PENDING_REVIEW',
+]);
+exports.correctionRequestedStatusEnum = (0, mysql_core_1.mysqlEnum)('requested_status', [
     'SCHEDULED',
     'ON_TIME',
     'LATE',
@@ -66,6 +76,7 @@ exports.authSessions = (0, mysql_core_1.mysqlTable)('auth_sessions', {
 }, (t) => ({
     tokenIdx: (0, mysql_core_1.uniqueIndex)('auth_sessions_token_idx').on(t.tokenHash),
     userIdx: (0, mysql_core_1.index)('auth_sessions_user_idx').on(t.userId),
+    expiresIdx: (0, mysql_core_1.index)('auth_sessions_expires_at_idx').on(t.expiresAt),
 }));
 exports.passwordResetTokens = (0, mysql_core_1.mysqlTable)('password_reset_tokens', {
     id: id(),
@@ -78,6 +89,7 @@ exports.passwordResetTokens = (0, mysql_core_1.mysqlTable)('password_reset_token
     createdAt: createdAt(),
 }, (t) => ({
     tokenIdx: (0, mysql_core_1.uniqueIndex)('password_reset_token_idx').on(t.tokenHash),
+    expiresIdx: (0, mysql_core_1.index)('password_reset_tokens_expires_at_idx').on(t.expiresAt),
 }));
 exports.departments = (0, mysql_core_1.mysqlTable)('departments', {
     id: id(),
@@ -344,7 +356,7 @@ exports.attendanceCorrectionRequests = (0, mysql_core_1.mysqlTable)('attendance_
         .notNull()
         .references(() => exports.teachers.id, { onDelete: 'cascade' }),
     lectureDate: (0, mysql_core_1.varchar)('lecture_date', { length: 10 }).notNull(),
-    requestedStatus: exports.attendanceStatusEnum.notNull(),
+    requestedStatus: exports.correctionRequestedStatusEnum.notNull(),
     requestedStart: (0, mysql_core_1.datetime)('requested_start'),
     requestedEnd: (0, mysql_core_1.datetime)('requested_end'),
     reason: (0, mysql_core_1.text)('reason').notNull(),
@@ -417,6 +429,7 @@ exports.qrTokens = (0, mysql_core_1.mysqlTable)('qr_tokens', {
 }, (t) => ({
     tokenIdx: (0, mysql_core_1.uniqueIndex)('qr_token_hash_idx').on(t.tokenHash),
     scheduleIdx: (0, mysql_core_1.index)('qr_schedule_idx').on(t.scheduleId),
+    expiresIdx: (0, mysql_core_1.index)('qr_tokens_expires_at_idx').on(t.expiresAt),
 }));
 exports.staffProfiles = (0, mysql_core_1.mysqlTable)('staff_profiles', {
     id: id(),
@@ -482,6 +495,21 @@ exports.staffQrTokens = (0, mysql_core_1.mysqlTable)('staff_qr_tokens', {
     createdAt: createdAt(),
 }, (t) => ({
     tokenIdx: (0, mysql_core_1.uniqueIndex)('staff_qr_token_idx').on(t.tokenHash),
+    expiresIdx: (0, mysql_core_1.index)('staff_qr_tokens_expires_at_idx').on(t.expiresAt),
+}));
+exports.staffSchedules = (0, mysql_core_1.mysqlTable)('staff_schedules', {
+    id: id(),
+    staffId: (0, mysql_core_1.varchar)('staff_id', { length: 36 })
+        .notNull()
+        .references(() => exports.staffProfiles.id, { onDelete: 'cascade' }),
+    startTime: (0, mysql_core_1.varchar)('start_time', { length: 5 }).notNull(),
+    endTime: (0, mysql_core_1.varchar)('end_time', { length: 5 }).notNull(),
+    workDays: (0, mysql_core_1.varchar)('work_days', { length: 20 }).notNull().default('1,2,3,4,5'),
+    createdBy: (0, mysql_core_1.varchar)('created_by', { length: 36 }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+}, (t) => ({
+    staffIdx: (0, mysql_core_1.uniqueIndex)('staff_schedules_staff_idx').on(t.staffId),
 }));
 exports.notifications = (0, mysql_core_1.mysqlTable)('notifications', {
     id: id(),

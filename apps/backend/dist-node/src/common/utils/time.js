@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.DAY_NAMES = exports.DEFAULT_TZ = void 0;
 exports.localDateString = localDateString;
 exports.localDayOfWeek = localDayOfWeek;
+exports.localTimeMinutes = localTimeMinutes;
 exports.zonedDateTime = zonedDateTime;
 exports.minutesBetween = minutesBetween;
 exports.addMinutes = addMinutes;
@@ -26,6 +27,10 @@ function localDateString(instant, tz = exports.DEFAULT_TZ) {
 }
 function localDayOfWeek(instant, tz = exports.DEFAULT_TZ) {
     return (0, dayjs_1.default)(instant).tz(tz).day();
+}
+function localTimeMinutes(instant, tz = exports.DEFAULT_TZ) {
+    const local = (0, dayjs_1.default)(instant).tz(tz);
+    return local.hour() * 60 + local.minute();
 }
 function zonedDateTime(dateStr, timeStr, tz = exports.DEFAULT_TZ) {
     return dayjs_1.default.tz(`${dateStr} ${timeStr}`, 'YYYY-MM-DD HH:mm', tz).toDate();

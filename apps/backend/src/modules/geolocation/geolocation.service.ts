@@ -114,11 +114,43 @@ export interface LocationResult {
         .limit(1);
     }
 
-    if (policy === 'CLASSROOM_GPS' && room?.latitude && room.longitude) {
-      centerLat = Number(room.latitude);
-      centerLon = Number(room.longitude);
-      radius = room.radiusMeters ?? radius;
-      locationLabel = room.name;
+    if (policy === 'CLASSROOM_GPS') {
+      if (input.classroomId) {
+        const roomLat = Number(room?.latitude ?? NaN);
+        const roomLon = Number(room?.longitude ?? NaN);
+        if (
+          !room ||
+          !Number.isFinite(roomLat) ||
+          !Number.isFinite(roomLon) ||
+          roomLat === 0 ||
+          roomLon === 0
+        ) {
+          return {
+            verified: false,
+            skipped: false,
+            status: 'FAILED',
+            distanceMeters: 0,
+            allowedRadiusMeters: 0,
+            accuracyMeters: input.accuracy,
+            suspicious: false,
+            message: 'Classroom location is not configured. Contact an administrator.',
+          };
+        }
+        centerLat = roomLat;
+        centerLon = roomLon;
+        radius = room.radiusMeters ?? radius;
+        locationLabel = room.name;
+      } else {
+        // School-level punch with no classroom context: use campus/school center.
+        const match = await this.findCampusForPoint(input.latitude, input.longitude);
+        if (match) {
+          centerLat = Number(match.campus.latitude);
+          centerLon = Number(match.campus.longitude);
+          radius = match.campus.radiusMeters;
+          accuracyThreshold = match.campus.gpsAccuracyThresholdMeters;
+          locationLabel = match.campus.name;
+        }
+      }
     } else if (room?.campusId) {
       const [campus] = await this.db
         .select()

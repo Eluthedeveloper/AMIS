@@ -165,7 +165,16 @@ class SchedulesService {
     overlaps(aStart, aEnd, bStart, bEnd) {
         return (0, time_1.timeToMinutes)(aStart) < (0, time_1.timeToMinutes)(bEnd) && (0, time_1.timeToMinutes)(bStart) < (0, time_1.timeToMinutes)(aEnd);
     }
+    dateRangesOverlap(aFrom, aTo, bFrom, bTo) {
+        if (aTo && bFrom > aTo)
+            return false;
+        if (bTo && aFrom > bTo)
+            return false;
+        return true;
+    }
     async detectConflicts(input) {
+        const effectiveFrom = new Date(input.effectiveFrom);
+        const effectiveTo = input.effectiveTo ? new Date(input.effectiveTo) : null;
         const candidates = await this.db
             .select({
             id: schema_1.lectureSchedules.id,
@@ -176,14 +185,19 @@ class SchedulesService {
             startTime: schema_1.lectureSchedules.startTime,
             endTime: schema_1.lectureSchedules.endTime,
             status: schema_1.lectureSchedules.status,
+            effectiveFrom: schema_1.lectureSchedules.effectiveFrom,
+            effectiveTo: schema_1.lectureSchedules.effectiveTo,
         })
             .from(schema_1.lectureSchedules)
-            .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(schema_1.lectureSchedules.dayOfWeek, input.dayOfWeek), (0, drizzle_orm_1.eq)(schema_1.lectureSchedules.status, 'ACTIVE')));
+            .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(schema_1.lectureSchedules.dayOfWeek, input.dayOfWeek), (0, drizzle_orm_1.eq)(schema_1.lectureSchedules.status, 'ACTIVE'), (0, drizzle_orm_1.eq)(schema_1.lectureSchedules.academicYearId, input.academicYearId), (0, drizzle_orm_1.eq)(schema_1.lectureSchedules.semesterId, input.semesterId)));
         for (const c of candidates) {
             if (input.id && c.id === input.id)
                 continue;
             if (!this.overlaps(input.startTime, input.endTime, c.startTime, c.endTime))
                 continue;
+            if (!this.dateRangesOverlap(effectiveFrom, effectiveTo, c.effectiveFrom, c.effectiveTo ?? null)) {
+                continue;
+            }
             if (c.teacherId === input.teacherId) {
                 throw (0, http_error_1.conflict)(`Teacher already has a lecture from ${c.startTime} to ${c.endTime} on this day`);
             }
@@ -219,13 +233,6 @@ class SchedulesService {
         this.assertTime(dto.startTime, dto.endTime);
         await this.assertReferences(dto);
         await this.detectConflicts(dto);
-        const [duplicate] = await this.db
-            .select({ id: schema_1.lectureSchedules.id })
-            .from(schema_1.lectureSchedules)
-            .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(schema_1.lectureSchedules.sectionId, dto.sectionId), (0, drizzle_orm_1.eq)(schema_1.lectureSchedules.dayOfWeek, dto.dayOfWeek), (0, drizzle_orm_1.eq)(schema_1.lectureSchedules.startTime, dto.startTime), (0, drizzle_orm_1.eq)(schema_1.lectureSchedules.status, 'ACTIVE')))
-            .limit(1);
-        if (duplicate)
-            throw (0, http_error_1.conflict)('An identical schedule already exists for this section');
         const id = (0, ids_1.newId)();
         await this.db.transaction(async (tx) => {
             await tx.insert(schema_1.lectureSchedules).values({
@@ -275,10 +282,12 @@ class SchedulesService {
             startTime: dto.startTime ?? current.startTime,
             endTime: dto.endTime ?? current.endTime,
         };
+        const effectiveFrom = dto.effectiveFrom ? new Date(dto.effectiveFrom) : current.effectiveFrom;
+        const effectiveTo = dto.effectiveTo ? new Date(dto.effectiveTo) : current.effectiveTo;
         this.assertTime(merged.startTime, merged.endTime);
         await this.assertReferences(merged);
         if (merged.dayOfWeek !== current.dayOfWeek || dto.status !== 'CANCELLED') {
-            await this.detectConflicts({ id, ...merged });
+            await this.detectConflicts({ id, ...merged, effectiveFrom, effectiveTo });
         }
         const nextVersion = current.version + 1;
         await this.db.transaction(async (tx) => {
@@ -289,8 +298,8 @@ class SchedulesService {
                 ...merged,
                 version: nextVersion,
                 status: dto.status ?? current.status,
-                effectiveFrom: dto.effectiveFrom ? new Date(dto.effectiveFrom) : current.effectiveFrom,
-                effectiveTo: dto.effectiveTo ? new Date(dto.effectiveTo) : current.effectiveTo,
+                effectiveFrom,
+                effectiveTo,
             })
                 .where((0, drizzle_orm_1.eq)(schema_1.lectureSchedules.id, id));
             const [updated] = await tx

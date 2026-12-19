@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, isNull, lte, or, SQL } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, lte, or, SQL } from 'drizzle-orm';
 import { Database } from '../../database/db';
 import {
   classrooms,
@@ -6,6 +6,7 @@ import {
   lectureAttendance,
   lectureAttendanceEvents,
   lectureSchedules,
+  gpsVerificationRecords,
   missedLectureAlerts,
   sections,
   subjects,
@@ -106,7 +107,7 @@ interface RequestMeta {
     type: string;
     message: string;
   }) {
-    const [existing] = await this.db
+      const [existing] = await this.db
       .select({ id: missedLectureAlerts.id, status: missedLectureAlerts.status })
       .from(missedLectureAlerts)
       .where(
@@ -121,29 +122,36 @@ interface RequestMeta {
     if (existing) return existing.id;
 
     const id = newId();
-    await this.db.insert(missedLectureAlerts).values({
-      id,
-      scheduleId: input.scheduleId,
-      attendanceId: input.attendanceId,
-      teacherId: input.teacherId,
-      lectureDate: input.lectureDate,
-      type: input.type,
-      message: input.message,
-    });
+    await this.db
+      .insert(missedLectureAlerts)
+      .values({
+        id,
+        scheduleId: input.scheduleId,
+        attendanceId: input.attendanceId,
+        teacherId: input.teacherId,
+        lectureDate: input.lectureDate,
+        type: input.type,
+        message: input.message,
+      })
+      .onDuplicateKeyUpdate({ set: { message: input.message } });
 
-    await this.notifications.notifyTeacherUser(
-      input.teacherId,
-      input.type === 'MISSING_SIGN_OUT' ? 'Missing sign-out' : 'Missed lecture sign-in',
-      input.message,
-      'WARNING',
-      '/teacher/attendance',
-    );
-    await this.notifications.notifyAdmins(
-      'Attendance alert',
-      input.message,
-      'WARNING',
-      '/admin/monitoring',
-    );
+    try {
+      await this.notifications.notifyTeacherUser(
+        input.teacherId,
+        input.type === 'MISSING_SIGN_OUT' ? 'Missing sign-out' : 'Missed lecture sign-in',
+        input.message,
+        'WARNING',
+        '/teacher/attendance',
+      );
+      await this.notifications.notifyAdmins(
+        'Attendance alert',
+        input.message,
+        'WARNING',
+        '/admin/monitoring',
+      );
+    } catch (err) {
+      console.error('Failed to deliver attendance alert notification', err instanceof Error ? err.message : err);
+    }
     return id;
   }
 
@@ -199,6 +207,7 @@ interface RequestMeta {
     if (existing?.actualStart) {
       throw conflict('You have already signed in to this lecture');
     }
+    const actingTeacherId = substitute?.substituteTeacherId ?? schedule.teacherId;
 
     // GPS verification (server-side geofence + accuracy)
     let location: LocationResult | null = null;
@@ -219,18 +228,6 @@ interface RequestMeta {
         accuracy: dto.accuracy,
         classroomId: schedule.classroomId,
       });
-      await this.geo.record({
-        teacherId: authUser.teacherId,
-        scheduleId,
-        latitude: dto.latitude,
-        longitude: dto.longitude,
-        accuracy: dto.accuracy,
-        distanceMeters: location.distanceMeters,
-        status: location.status,
-        reason: location.message,
-        suspicious: location.suspicious,
-        ipAddress: meta.ip,
-      });
       if (!location.verified) throw badRequest(location.message);
     }
 
@@ -238,13 +235,7 @@ interface RequestMeta {
     const policy = settings.verificationPolicy;
     const requiresQr =
       settings.requireQr || policy === 'SCHOOL_GPS_AND_QR' || policy === 'CLASSROOM_QR';
-    if (requiresQr) {
-      if (!dto.qrToken) throw badRequest('A valid classroom QR scan is required');
-      const tokenClassroom = await this.qr.consume(dto.qrToken, scheduleId, authUser.teacherId);
-      if (tokenClassroom !== schedule.classroomId) {
-        throw badRequest('QR code does not belong to the scheduled classroom');
-      }
-    }
+    if (requiresQr && !dto.qrToken) throw badRequest('A valid classroom QR scan is required');
 
     const diff = minutesBetween(now, scheduledStart);
     const lateMinutes = now.getTime() > scheduledStart.getTime() ? diff : 0;
@@ -255,8 +246,20 @@ interface RequestMeta {
     const attendanceId = existing?.id ?? newId();
     try {
       await this.db.transaction(async (tx) => {
+        if (requiresQr && dto.qrToken) {
+          const tokenClassroom = await this.qr.consume(
+            dto.qrToken,
+            scheduleId,
+            authUser.teacherId,
+            tx,
+          );
+          if (tokenClassroom !== schedule.classroomId) {
+            throw badRequest('QR code does not belong to the scheduled classroom');
+          }
+        }
+
         if (existing) {
-          await tx
+          const [result] = (await tx
             .update(lectureAttendance)
             .set({
               actualStart: now,
@@ -268,8 +271,15 @@ interface RequestMeta {
               startLongitude: dto.longitude !== undefined ? String(dto.longitude) : undefined,
               startAccuracy: dto.accuracy !== undefined ? String(dto.accuracy) : undefined,
               startDistanceMeters: location ? String(location.distanceMeters) : undefined,
+              substituteTeacherId: substitute?.substituteTeacherId ?? existing.substituteTeacherId,
             })
-            .where(eq(lectureAttendance.id, existing.id));
+            .where(
+              and(
+                eq(lectureAttendance.id, existing.id),
+                isNull(lectureAttendance.actualStart),
+              ),
+            )) as unknown as [{ affectedRows?: number }];
+          if (!result?.affectedRows) throw conflict('You have already signed in to this lecture');
         } else {
           await tx.insert(lectureAttendance).values({
             id: attendanceId,
@@ -295,6 +305,27 @@ interface RequestMeta {
             startDistanceMeters: location ? String(location.distanceMeters) : undefined,
           });
         }
+
+        if (location && dto.latitude !== undefined && dto.longitude !== undefined && dto.accuracy !== undefined) {
+          const lat = String(dto.latitude);
+          const lon = String(dto.longitude);
+          const acc = String(dto.accuracy);
+          await tx.insert(gpsVerificationRecords).values({
+            id: newId(),
+            attendanceId,
+            teacherId: actingTeacherId,
+            scheduleId,
+            latitude: lat,
+            longitude: lon,
+            accuracyMeters: acc,
+            distanceMeters: String(location.distanceMeters),
+            status: location.status,
+            reason: location.message,
+            suspicious: location.suspicious,
+            ipAddress: meta.ip?.slice(0, 64),
+          });
+        }
+
         await tx.insert(lectureAttendanceEvents).values({
           id: newId(),
           attendanceId,
@@ -315,22 +346,26 @@ interface RequestMeta {
       throw err;
     }
 
-    await this.audit.log({
-      userId: authUser.userId,
-      action: 'LECTURE_SIGN_IN',
-      entity: 'lecture_attendance',
-      entityId: attendanceId,
-      details: { scheduleId, status, lateMinutes },
-      ipAddress: meta.ip,
-    });
+    try {
+      await this.audit.log({
+        userId: authUser.userId,
+        action: 'LECTURE_SIGN_IN',
+        entity: 'lecture_attendance',
+        entityId: attendanceId,
+        details: { scheduleId, status, lateMinutes },
+        ipAddress: meta.ip,
+      });
 
-    if (status === 'LATE') {
-      await this.notifications.notifyAdmins(
-        'Late lecture sign-in',
-        `${authUser.fullName} signed in ${lateMinutes} minutes late.`,
-        'WARNING',
-        '/admin/monitoring',
-      );
+      if (status === 'LATE') {
+        await this.notifications.notifyAdmins(
+          'Late lecture sign-in',
+          `${authUser.fullName} signed in ${lateMinutes} minutes late.`,
+          'WARNING',
+          '/admin/monitoring',
+        );
+      }
+    } catch (err) {
+      console.error('Failed to record sign-in side effects', err instanceof Error ? err.message : err);
     }
 
     const attendance = await this.getAttendanceById(attendanceId);
@@ -363,51 +398,65 @@ interface RequestMeta {
       throw forbidden('You are not authorized to end this lecture');
     }
 
-    let endDistance: number | undefined;
+    let endLocation: LocationResult | null = null;
     const requiresGps = this.geo.usesGps(settings.verificationPolicy) || settings.requireGps;
     if (requiresGps && settings.requireSignOut) {
       if (dto.latitude === undefined || dto.longitude === undefined || dto.accuracy === undefined) {
         throw badRequest('Location is required to sign out. Enable location services.');
       }
-      const location = await this.geo.verify({
+      endLocation = await this.geo.verify({
         latitude: dto.latitude,
         longitude: dto.longitude,
         accuracy: dto.accuracy,
         classroomId: schedule.classroomId,
       });
-      await this.geo.record({
-        attendanceId: attendance.id,
-        teacherId: authUser.teacherId,
-        scheduleId,
-        latitude: dto.latitude,
-        longitude: dto.longitude,
-        accuracy: dto.accuracy,
-        distanceMeters: location.distanceMeters,
-        status: location.status,
-        reason: location.message,
-        suspicious: location.suspicious,
-        ipAddress: meta.ip,
-      });
-      if (!location.verified) throw badRequest(location.message);
-      endDistance = location.distanceMeters;
+      if (!endLocation.verified) throw badRequest(endLocation.message);
     }
 
+    const scheduledStart = zonedDateTime(lectureDate, schedule.startTime, tz);
     const scheduledEnd = zonedDateTime(lectureDate, schedule.endTime, tz);
     const earlyLeaveMinutes =
       now.getTime() < scheduledEnd.getTime() ? minutesBetween(scheduledEnd, now) : 0;
+    if (now.getTime() < scheduledStart.getTime()) {
+      throw badRequest('You cannot sign out before the lecture starts');
+    }
+    if (now.getTime() > scheduledEnd.getTime() + 6 * 60 * 60 * 1000) {
+      throw badRequest('The sign-out window for this lecture has closed');
+    }
 
     await this.db.transaction(async (tx) => {
-      await tx
+      const [result] = (await tx
         .update(lectureAttendance)
         .set({
           actualEnd: now,
           earlyLeaveMinutes,
-          status: 'COMPLETED',
+          status: attendance.lateMinutes > 0 ? 'LATE' : 'COMPLETED',
           endLatitude: dto.latitude !== undefined ? String(dto.latitude) : undefined,
           endLongitude: dto.longitude !== undefined ? String(dto.longitude) : undefined,
-          endDistanceMeters: endDistance !== undefined ? String(endDistance) : undefined,
+          endDistanceMeters: endLocation ? String(endLocation.distanceMeters) : undefined,
         })
-        .where(eq(lectureAttendance.id, attendance.id));
+        .where(
+          and(eq(lectureAttendance.id, attendance.id), isNull(lectureAttendance.actualEnd)),
+        )) as unknown as [{ affectedRows?: number }];
+      if (!result?.affectedRows) throw conflict('You have already signed out of this lecture');
+
+      if (endLocation && dto.latitude !== undefined && dto.longitude !== undefined && dto.accuracy !== undefined) {
+        await tx.insert(gpsVerificationRecords).values({
+          id: newId(),
+          attendanceId: attendance.id,
+          teacherId: authUser.teacherId as string,
+          scheduleId,
+          latitude: String(dto.latitude),
+          longitude: String(dto.longitude),
+          accuracyMeters: String(dto.accuracy),
+          distanceMeters: String(endLocation.distanceMeters),
+          status: endLocation.status,
+          reason: endLocation.message,
+          suspicious: endLocation.suspicious,
+          ipAddress: meta.ip?.slice(0, 64),
+        });
+      }
+
       await tx.insert(lectureAttendanceEvents).values({
         id: newId(),
         attendanceId: attendance.id,
@@ -417,22 +466,26 @@ interface RequestMeta {
       });
     });
 
-    await this.audit.log({
-      userId: authUser.userId,
-      action: 'LECTURE_SIGN_OUT',
-      entity: 'lecture_attendance',
-      entityId: attendance.id,
-      details: { scheduleId, earlyLeaveMinutes },
-      ipAddress: meta.ip,
-    });
+    try {
+      await this.audit.log({
+        userId: authUser.userId,
+        action: 'LECTURE_SIGN_OUT',
+        entity: 'lecture_attendance',
+        entityId: attendance.id,
+        details: { scheduleId, earlyLeaveMinutes },
+        ipAddress: meta.ip,
+      });
 
-    if (earlyLeaveMinutes > 0) {
-      await this.notifications.notifyAdmins(
-        'Early lecture departure',
-        `${authUser.fullName} ended a lecture ${earlyLeaveMinutes} minutes early.`,
-        'WARNING',
-        '/admin/monitoring',
-      );
+      if (earlyLeaveMinutes > 0) {
+        await this.notifications.notifyAdmins(
+          'Early lecture departure',
+          `${authUser.fullName} ended a lecture ${earlyLeaveMinutes} minutes early.`,
+          'WARNING',
+          '/admin/monitoring',
+        );
+      }
+    } catch (err) {
+      console.error('Failed to record sign-out side effects', err instanceof Error ? err.message : err);
     }
 
     return {
@@ -707,6 +760,27 @@ interface RequestMeta {
     const date = localDateString(now, tz);
     const day = localDayOfWeek(now, tz);
 
+    const substituteIds = new Set(
+      (
+        await this.db
+          .select({ scheduleId: substituteAssignments.scheduleId })
+          .from(substituteAssignments)
+          .where(
+            and(
+              eq(substituteAssignments.substituteTeacherId, authUser.teacherId),
+              eq(substituteAssignments.lectureDate, date),
+            ),
+          )
+      ).map((s) => s.scheduleId),
+    );
+
+    const ownerFilter = substituteIds.size
+      ? or(
+          eq(lectureSchedules.teacherId, authUser.teacherId),
+          inArray(lectureSchedules.id, Array.from(substituteIds)),
+        )
+      : eq(lectureSchedules.teacherId, authUser.teacherId);
+
     const rows = await this.db
       .select({
         scheduleId: lectureSchedules.id,
@@ -742,23 +816,15 @@ interface RequestMeta {
         ),
       )
       .where(
-        and(eq(lectureSchedules.dayOfWeek, day), eq(lectureSchedules.status, 'ACTIVE')),
+        and(
+          eq(lectureSchedules.dayOfWeek, day),
+          eq(lectureSchedules.status, 'ACTIVE'),
+          ownerFilter,
+        ),
       )
       .orderBy(lectureSchedules.startTime);
 
-    const substitutes = await this.db
-      .select({ scheduleId: substituteAssignments.scheduleId })
-      .from(substituteAssignments)
-      .where(
-        and(
-          eq(substituteAssignments.substituteTeacherId, authUser.teacherId),
-          eq(substituteAssignments.lectureDate, date),
-        ),
-      );
-    const substituteIds = new Set(substitutes.map((s) => s.scheduleId));
-    const myRows = rows.filter(
-      (row) => row.scheduleId && (substituteIds.has(row.scheduleId) || row.teacherId === authUser.teacherId),
-    );
+    const myRows = rows;
 
     const nowMs = now.getTime();
     const lectures = myRows.map((row) => {
@@ -791,110 +857,139 @@ interface RequestMeta {
   }
 
   // ------------------------------ Background jobs ---------------------------
+  private jobDates(now: Date, tz: string, days: number): string[] {
+    const dates: string[] = [];
+    for (let i = days - 1; i >= 0; i--) {
+      dates.push(localDateString(new Date(now.getTime() - i * 24 * 60 * 60 * 1000), tz));
+    }
+    return [...new Set(dates)];
+  }
+
+  private dateDayOfWeek(date: string, tz: string): number {
+    return localDayOfWeek(zonedDateTime(date, '12:00', tz), tz);
+  }
+
   async processMissedLectures(now: Date = new Date()) {
     const settings = await this.settings.get();
     const tz = settings.timezone;
-    const date = localDateString(now, tz);
-    const day = localDayOfWeek(now, tz);
-
-    const schedules = await this.db
-      .select()
-      .from(lectureSchedules)
-      .where(and(eq(lectureSchedules.dayOfWeek, day), eq(lectureSchedules.status, 'ACTIVE')));
-
+    const dates = this.jobDates(now, tz, 2);
     let marked = 0;
-    for (const schedule of schedules) {
-      const start = zonedDateTime(date, schedule.startTime, tz);
-      const deadline = addMinutes(start, settings.missingSignInThresholdMinutes);
-      if (now <= deadline) continue;
 
-      const existing = await this.existingAttendance(schedule.id, schedule.teacherId, date);
-      if (existing?.actualStart) continue;
-      if (existing && (existing.status === 'MISSED' || existing.status === 'PENDING_REVIEW')) {
-        continue;
-      }
+    for (const date of dates) {
+      const day = this.dateDayOfWeek(date, tz);
+      const schedules = await this.db
+        .select()
+        .from(lectureSchedules)
+        .where(and(eq(lectureSchedules.dayOfWeek, day), eq(lectureSchedules.status, 'ACTIVE')));
 
-      const attendanceId = existing?.id ?? newId();
-      if (existing) {
-        await this.db
-          .update(lectureAttendance)
-          .set({ status: 'MISSED' })
-          .where(eq(lectureAttendance.id, existing.id));
-      } else {
-        await this.db.insert(lectureAttendance).values({
-          id: attendanceId,
-          scheduleId: schedule.id,
-          scheduleVersion: schedule.version,
-          teacherId: schedule.teacherId,
-          lectureDate: date,
-          subjectId: schedule.subjectId,
-          gradeId: schedule.gradeId,
-          sectionId: schedule.sectionId,
-          classroomId: schedule.classroomId,
-          scheduledStart: start,
-          scheduledEnd: zonedDateTime(date, schedule.endTime, tz),
-          status: 'MISSED',
-          lateMinutes: 0,
-        });
+      for (const schedule of schedules) {
+        try {
+          const start = zonedDateTime(date, schedule.startTime, tz);
+          const deadline = addMinutes(start, settings.missingSignInThresholdMinutes);
+          if (now <= deadline) continue;
+
+          const existing = await this.existingAttendance(schedule.id, schedule.teacherId, date);
+          if (existing?.actualStart) continue;
+          if (existing && (existing.status === 'MISSED' || existing.status === 'PENDING_REVIEW')) {
+            continue;
+          }
+
+          const attendanceId = existing?.id ?? newId();
+          if (existing) {
+            await this.db
+              .update(lectureAttendance)
+              .set({ status: 'MISSED' })
+              .where(eq(lectureAttendance.id, existing.id));
+          } else {
+            await this.db.insert(lectureAttendance).values({
+              id: attendanceId,
+              scheduleId: schedule.id,
+              scheduleVersion: schedule.version,
+              teacherId: schedule.teacherId,
+              lectureDate: date,
+              subjectId: schedule.subjectId,
+              gradeId: schedule.gradeId,
+              sectionId: schedule.sectionId,
+              classroomId: schedule.classroomId,
+              scheduledStart: start,
+              scheduledEnd: zonedDateTime(date, schedule.endTime, tz),
+              status: 'MISSED',
+              lateMinutes: 0,
+            });
+          }
+          await this.logEvent(attendanceId, 'AUTO_MISSED', undefined, {
+            detectedAt: now.toISOString(),
+            thresholdMinutes: settings.missingSignInThresholdMinutes,
+          });
+          await this.raiseAlert({
+            scheduleId: schedule.id,
+            attendanceId,
+            teacherId: schedule.teacherId,
+            lectureDate: date,
+            type: 'MISSED_SIGN_IN',
+            message: `No sign-in recorded for the ${schedule.startTime} lecture. Marked as missed.`,
+          });
+          marked++;
+        } catch (err) {
+          console.error('Failed to process missed lecture', schedule.id, err instanceof Error ? err.message : err);
+        }
       }
-      await this.logEvent(attendanceId, 'AUTO_MISSED', undefined, {
-        detectedAt: now.toISOString(),
-        thresholdMinutes: settings.missingSignInThresholdMinutes,
-      });
-      await this.raiseAlert({
-        scheduleId: schedule.id,
-        attendanceId,
-        teacherId: schedule.teacherId,
-        lectureDate: date,
-        type: 'MISSED_SIGN_IN',
-        message: `No sign-in recorded for the ${schedule.startTime} lecture. Marked as missed.`,
-      });
-      marked++;
     }
-    return { marked, date };
+    return { marked, dates };
   }
 
   async processMissingSignOuts(now: Date = new Date()) {
     const settings = await this.settings.get();
     const tz = settings.timezone;
-    const date = localDateString(now, tz);
-
-    const rows = await this.db
-      .select()
-      .from(lectureAttendance)
-      .where(
-        and(
-          eq(lectureAttendance.lectureDate, date),
-          isNull(lectureAttendance.actualEnd),
-          or(
-            eq(lectureAttendance.status, 'ON_TIME'),
-            eq(lectureAttendance.status, 'LATE'),
-            eq(lectureAttendance.status, 'COMPLETED'),
-          ),
-        ),
-      );
-
+    const dates = this.jobDates(now, tz, 2);
     let marked = 0;
-    for (const row of rows) {
-      if (row.actualStart && !row.actualEnd && now > row.scheduledEnd) {
-        await this.db
-          .update(lectureAttendance)
-          .set({ status: 'MISSING_SIGN_OUT' })
-          .where(eq(lectureAttendance.id, row.id));
-        await this.logEvent(row.id, 'AUTO_MISSING_SIGN_OUT', undefined, {
-          detectedAt: now.toISOString(),
-        });
-        await this.raiseAlert({
-          scheduleId: row.scheduleId,
-          attendanceId: row.id,
-          teacherId: row.teacherId,
-          lectureDate: row.lectureDate,
-          type: 'MISSING_SIGN_OUT',
-          message: 'The teacher did not sign out after the scheduled lecture end time.',
-        });
-        marked++;
+
+    for (const date of dates) {
+      const rows = await this.db
+        .select()
+        .from(lectureAttendance)
+        .where(
+          and(
+            eq(lectureAttendance.lectureDate, date),
+            isNull(lectureAttendance.actualEnd),
+            or(
+              eq(lectureAttendance.status, 'ON_TIME'),
+              eq(lectureAttendance.status, 'LATE'),
+              eq(lectureAttendance.status, 'COMPLETED'),
+            ),
+          ),
+        );
+
+      for (const row of rows) {
+        try {
+          if (!row.actualStart || now <= row.scheduledEnd) continue;
+          const [result] = (await this.db
+            .update(lectureAttendance)
+            .set({ status: 'MISSING_SIGN_OUT' })
+            .where(
+              and(
+                eq(lectureAttendance.id, row.id),
+                isNull(lectureAttendance.actualEnd),
+              ),
+            )) as unknown as [{ affectedRows?: number }];
+          if (!result?.affectedRows) continue;
+          await this.logEvent(row.id, 'AUTO_MISSING_SIGN_OUT', undefined, {
+            detectedAt: now.toISOString(),
+          });
+          await this.raiseAlert({
+            scheduleId: row.scheduleId,
+            attendanceId: row.id,
+            teacherId: row.teacherId,
+            lectureDate: row.lectureDate,
+            type: 'MISSING_SIGN_OUT',
+            message: 'The teacher did not sign out after the scheduled lecture end time.',
+          });
+          marked++;
+        } catch (err) {
+          console.error('Failed to process missing sign-out', row.id, err instanceof Error ? err.message : err);
+        }
       }
     }
-    return { marked, date };
+    return { marked, dates };
   }
 }

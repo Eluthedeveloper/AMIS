@@ -5,7 +5,9 @@ import { Database } from '../../database/db';
 import {
   authSessions,
   passwordResetTokens,
+  qrTokens,
   staffProfiles,
+  staffQrTokens,
   teachers,
   users,
 } from '../../database/schema';
@@ -60,13 +62,11 @@ export class AuthService {
 
   async validateCredentials(email: string, password: string) {
     const [user] = await this.db.select().from(users).where(eq(users.email, email.toLowerCase())).limit(1);
-    if (!user) {
-      await argon2.verify(DUMMY_PASSWORD_HASH, password).catch(() => false);
+    const passwordHash = user?.passwordHash ?? DUMMY_PASSWORD_HASH;
+    const valid = await argon2.verify(passwordHash, password).catch(() => false);
+    if (!user || !valid || user.status !== 'ACTIVE') {
       throw unauthorized('Invalid email or password');
     }
-    if (user.status !== 'ACTIVE') throw unauthorized('Account is not active');
-    const valid = await argon2.verify(user.passwordHash, password);
-    if (!valid) throw unauthorized('Invalid email or password');
     return user;
   }
 
@@ -110,21 +110,28 @@ export class AuthService {
     const refreshTtlMs = this.parseTtlMs(this.config.get<string>('JWT_REFRESH_TTL', '7d'));
     const expiresAt = new Date(Date.now() + refreshTtlMs);
 
-    await this.db.insert(authSessions).values({
-      id: sessionId,
-      userId,
-      tokenHash: sha256(refreshToken),
-      expiresAt,
-      ipAddress: meta.ip?.slice(0, 64),
-      userAgent: meta.userAgent?.slice(0, 500),
-    });
+    await this.db.transaction(async (tx) => {
+      await tx.insert(authSessions).values({
+        id: sessionId,
+        userId,
+        tokenHash: sha256(refreshToken),
+        expiresAt,
+        ipAddress: meta.ip?.slice(0, 64),
+        userAgent: meta.userAgent?.slice(0, 500),
+      });
 
-    if (replacesSessionId) {
-      await this.db
-        .update(authSessions)
-        .set({ revokedAt: new Date(), replacedBy: sessionId })
-        .where(eq(authSessions.id, replacesSessionId));
-    }
+      if (replacesSessionId) {
+        const [result] = (await tx
+          .update(authSessions)
+          .set({ revokedAt: new Date(), replacedBy: sessionId })
+          .where(and(eq(authSessions.id, replacesSessionId), isNull(authSessions.revokedAt)))) as unknown as [
+          { affectedRows?: number },
+        ];
+        if (!result?.affectedRows) {
+          throw unauthorized('Invalid or expired refresh token');
+        }
+      }
+    });
 
     const payload: JwtPayload = { sub: userId, email, role, sid: sessionId };
     const accessToken = this.jwt.sign(payload as unknown as Record<string, unknown>);
@@ -142,15 +149,22 @@ export class AuthService {
     const [session] = await this.db
       .select()
       .from(authSessions)
-      .where(and(eq(authSessions.tokenHash, hash), isNull(authSessions.revokedAt)))
+      .where(eq(authSessions.tokenHash, hash))
       .limit(1);
 
     if (!session || session.expiresAt.getTime() < Date.now()) {
       throw unauthorized('Invalid or expired refresh token');
     }
+    if (session.revokedAt) {
+      await this.db
+        .update(authSessions)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(authSessions.userId, session.userId), isNull(authSessions.revokedAt)));
+      throw unauthorized('Invalid or expired refresh token');
+    }
 
     const [user] = await this.db.select().from(users).where(eq(users.id, session.userId)).limit(1);
-    if (!user || user.status !== 'ACTIVE') throw unauthorized('Account is not active');
+    if (!user || user.status !== 'ACTIVE') throw unauthorized('Invalid or expired refresh token');
 
     const tokens = await this.issueTokens(
       user.id,
@@ -185,37 +199,39 @@ export class AuthService {
       .limit(1);
 
     // Always return a generic response to avoid account enumeration.
-    if (!user) return { message: 'If the account exists, a reset link has been sent.' };
-
-    const token = randomBytes(32).toString('hex');
-    await this.db.insert(passwordResetTokens).values({
-      id: randomBytes(18).toString('hex'),
-      userId: user.id,
-      tokenHash: sha256(token),
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
-    });
-
-    const appUrl =
-      this.config.get<string>('PASSWORD_RESET_URL') ||
-      this.config.get<string>('FRONTEND_URL', 'http://localhost:5173');
-    const baseUrl = (appUrl || 'http://localhost:5173').split(',')[0].trim().replace(/\/$/, '');
-    const resetUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(token)}`;
-
-    try {
-      await this.mailer.sendPasswordReset({
-        to: user.email,
-        fullName: user.fullName,
-        resetUrl,
+    if (user) {
+      const token = randomBytes(32).toString('hex');
+      await this.db.transaction(async (tx) => {
+        await tx
+          .update(passwordResetTokens)
+          .set({ usedAt: new Date() })
+          .where(and(eq(passwordResetTokens.userId, user.id), isNull(passwordResetTokens.usedAt)));
+        await tx.insert(passwordResetTokens).values({
+          id: randomBytes(18).toString('hex'),
+          userId: user.id,
+          tokenHash: sha256(token),
+          expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        });
       });
-    } catch (err) {
-      console.error('Password reset email delivery failed', err instanceof Error ? err.message : err);
+
+      const appUrl =
+        this.config.get<string>('PASSWORD_RESET_URL') ||
+        this.config.get<string>('FRONTEND_URL', 'http://localhost:5173');
+      const baseUrl = (appUrl || 'http://localhost:5173').split(',')[0].trim().replace(/\/$/, '');
+      const resetUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(token)}`;
+
+      try {
+        await this.mailer.sendPasswordReset({
+          to: user.email,
+          fullName: user.fullName,
+          resetUrl,
+        });
+      } catch (err) {
+        console.error('Password reset email delivery failed', err instanceof Error ? err.message : err);
+      }
     }
 
-    const isProd = this.config.get<string>('NODE_ENV') === 'production';
-    return {
-      message: 'If the account exists, a reset link has been sent.',
-      ...(isProd ? {} : { resetToken: token }),
-    };
+    return { message: 'If the account exists, a reset link has been sent.' };
   }
 
   async resetPassword(dto: ResetPasswordDto) {
@@ -230,15 +246,30 @@ export class AuthService {
     }
 
     const passwordHash = await argon2.hash(dto.password);
-    await this.db.update(users).set({ passwordHash, mustChangePassword: false }).where(eq(users.id, record.userId));
-    await this.db
-      .update(passwordResetTokens)
-      .set({ usedAt: new Date() })
-      .where(eq(passwordResetTokens.id, record.id));
-    await this.db
-      .update(authSessions)
-      .set({ revokedAt: new Date() })
-      .where(and(eq(authSessions.userId, record.userId), isNull(authSessions.revokedAt)));
+    const now = new Date();
+    const claimed = await this.db.transaction(async (tx) => {
+      const [result] = (await tx
+        .update(passwordResetTokens)
+        .set({ usedAt: now })
+        .where(
+          and(
+            eq(passwordResetTokens.id, record.id),
+            isNull(passwordResetTokens.usedAt),
+            gt(passwordResetTokens.expiresAt, now),
+          ),
+        )) as unknown as [{ affectedRows?: number }];
+      if (!result?.affectedRows) return false;
+      await tx
+        .update(users)
+        .set({ passwordHash, mustChangePassword: false })
+        .where(eq(users.id, record.userId));
+      await tx
+        .update(authSessions)
+        .set({ revokedAt: now })
+        .where(and(eq(authSessions.userId, record.userId), isNull(authSessions.revokedAt)));
+      return true;
+    });
+    if (!claimed) throw badRequest('Invalid or expired reset token');
 
     return { message: 'Password updated successfully' };
   }
@@ -276,6 +307,8 @@ export class AuthService {
     await this.db
       .delete(passwordResetTokens)
       .where(or(lt(passwordResetTokens.expiresAt, now), isNotNull(passwordResetTokens.usedAt)));
+    await this.db.delete(qrTokens).where(lt(qrTokens.expiresAt, now));
+    await this.db.delete(staffQrTokens).where(lt(staffQrTokens.expiresAt, now));
   }
 
   /** Validates the session referenced by a JWT and returns the current auth context. */

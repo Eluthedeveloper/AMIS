@@ -18,7 +18,8 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       const dto = await parseDto(LoginDto, request.body);
       const result = await services.auth.login(dto, requestMeta(request));
       setRefreshCookie(reply, result.refreshToken);
-      return result;
+      const { refreshToken: _refreshToken, ...body } = result;
+      return body;
     },
   );
 
@@ -30,7 +31,8 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       const token = readRefreshToken(request, dto.refreshToken);
       const result = await services.auth.refresh(token ?? '', requestMeta(request));
       setRefreshCookie(reply, result.refreshToken);
-      return result;
+      const { refreshToken: _refreshToken, ...body } = result;
+      return body;
     },
   );
 
@@ -61,8 +63,12 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
 
   app.get('/auth/me', async (request) => services.auth.getProfile(currentUser(request).userId));
 
-  app.post('/auth/change-password', async (request) => {
-    const dto = await parseDto(ChangePasswordDto, request.body);
-    return services.auth.changePassword(currentUser(request), dto);
-  });
+  app.post(
+    '/auth/change-password',
+    { config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } },
+    async (request) => {
+      const dto = await parseDto(ChangePasswordDto, request.body);
+      return services.auth.changePassword(currentUser(request), dto);
+    },
+  );
 };

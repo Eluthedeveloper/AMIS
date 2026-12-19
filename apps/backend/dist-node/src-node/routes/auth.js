@@ -10,14 +10,16 @@ const authRoutes = async (app) => {
         const dto = await (0, validation_1.parseDto)(auth_dto_1.LoginDto, request.body);
         const result = await container_1.services.auth.login(dto, (0, helpers_1.requestMeta)(request));
         (0, helpers_1.setRefreshCookie)(reply, result.refreshToken);
-        return result;
+        const { refreshToken: _refreshToken, ...body } = result;
+        return body;
     });
     app.post('/auth/refresh', { config: { public: true, rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
         const dto = await (0, validation_1.parseDto)(auth_dto_1.RefreshDto, request.body);
         const token = (0, helpers_1.readRefreshToken)(request, dto.refreshToken);
         const result = await container_1.services.auth.refresh(token ?? '', (0, helpers_1.requestMeta)(request));
         (0, helpers_1.setRefreshCookie)(reply, result.refreshToken);
-        return result;
+        const { refreshToken: _refreshToken, ...body } = result;
+        return body;
     });
     app.post('/auth/logout', { config: { public: true } }, async (request, reply) => {
         const dto = await (0, validation_1.parseDto)(auth_dto_1.RefreshDto, request.body);
@@ -34,7 +36,7 @@ const authRoutes = async (app) => {
         return container_1.services.auth.resetPassword(dto);
     });
     app.get('/auth/me', async (request) => container_1.services.auth.getProfile((0, helpers_1.currentUser)(request).userId));
-    app.post('/auth/change-password', async (request) => {
+    app.post('/auth/change-password', { config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } }, async (request) => {
         const dto = await (0, validation_1.parseDto)(auth_dto_1.ChangePasswordDto, request.body);
         return container_1.services.auth.changePassword((0, helpers_1.currentUser)(request), dto);
     });

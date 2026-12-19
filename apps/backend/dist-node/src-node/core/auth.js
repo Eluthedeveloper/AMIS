@@ -6,6 +6,7 @@ const jwt_1 = require("./jwt");
 const config_1 = require("./config");
 const errors_1 = require("./errors");
 const PUBLIC_PREFIX = '/api/docs';
+const PASSWORD_CHANGE_PATHS = new Set(['/api/auth/me', '/api/auth/change-password']);
 async function authHook(request) {
     if (request.is404)
         return;
@@ -28,6 +29,12 @@ async function authHook(request) {
     }
     const user = await container_1.services.auth.validateSession(payload);
     request.user = user;
+    if (user.mustChangePassword) {
+        const path = request.url.split('?')[0];
+        if (!PASSWORD_CHANGE_PATHS.has(path)) {
+            throw (0, errors_1.forbidden)('You must change your password before continuing');
+        }
+    }
     if (cfg.roles?.length && !cfg.roles.includes(user.role)) {
         throw (0, errors_1.forbidden)();
     }

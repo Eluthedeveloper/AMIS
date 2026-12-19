@@ -15,6 +15,26 @@ class GeolocationService {
     usesGps(policy) {
         return policy === 'SCHOOL_GPS' || policy === 'CLASSROOM_GPS' || policy === 'SCHOOL_GPS_AND_QR';
     }
+    async findCampusForPoint(latitude, longitude) {
+        const rows = await this.db
+            .select()
+            .from(schema_1.campuses)
+            .where((0, drizzle_orm_1.eq)(schema_1.campuses.isActive, true));
+        const candidates = rows
+            .map((campus) => {
+            const lat = Number(campus.latitude);
+            const lon = Number(campus.longitude);
+            return {
+                campus,
+                distanceMeters: (0, geo_1.haversineDistanceMeters)(latitude, longitude, lat, lon),
+            };
+        })
+            .filter(({ distanceMeters }) => Number.isFinite(distanceMeters));
+        const inRange = candidates.filter(({ campus, distanceMeters }) => distanceMeters <= campus.radiusMeters);
+        const candidatesToSort = inRange.length ? inRange : candidates;
+        candidatesToSort.sort((a, b) => a.distanceMeters - b.distanceMeters);
+        return candidatesToSort[0] ?? null;
+    }
     async verify(input) {
         const settings = await this.settings.get();
         const policy = settings.verificationPolicy;
@@ -62,11 +82,41 @@ class GeolocationService {
                 .where((0, drizzle_orm_1.eq)(schema_1.classrooms.id, input.classroomId))
                 .limit(1);
         }
-        if (policy === 'CLASSROOM_GPS' && room?.latitude && room.longitude) {
-            centerLat = Number(room.latitude);
-            centerLon = Number(room.longitude);
-            radius = room.radiusMeters ?? radius;
-            locationLabel = room.name;
+        if (policy === 'CLASSROOM_GPS') {
+            if (input.classroomId) {
+                const roomLat = Number(room?.latitude ?? NaN);
+                const roomLon = Number(room?.longitude ?? NaN);
+                if (!room ||
+                    !Number.isFinite(roomLat) ||
+                    !Number.isFinite(roomLon) ||
+                    roomLat === 0 ||
+                    roomLon === 0) {
+                    return {
+                        verified: false,
+                        skipped: false,
+                        status: 'FAILED',
+                        distanceMeters: 0,
+                        allowedRadiusMeters: 0,
+                        accuracyMeters: input.accuracy,
+                        suspicious: false,
+                        message: 'Classroom location is not configured. Contact an administrator.',
+                    };
+                }
+                centerLat = roomLat;
+                centerLon = roomLon;
+                radius = room.radiusMeters ?? radius;
+                locationLabel = room.name;
+            }
+            else {
+                const match = await this.findCampusForPoint(input.latitude, input.longitude);
+                if (match) {
+                    centerLat = Number(match.campus.latitude);
+                    centerLon = Number(match.campus.longitude);
+                    radius = match.campus.radiusMeters;
+                    accuracyThreshold = match.campus.gpsAccuracyThresholdMeters;
+                    locationLabel = match.campus.name;
+                }
+            }
         }
         else if (room?.campusId) {
             const [campus] = await this.db
@@ -80,6 +130,16 @@ class GeolocationService {
                 radius = campus.radiusMeters;
                 accuracyThreshold = campus.gpsAccuracyThresholdMeters;
                 locationLabel = campus.name;
+            }
+        }
+        else {
+            const match = await this.findCampusForPoint(input.latitude, input.longitude);
+            if (match) {
+                centerLat = Number(match.campus.latitude);
+                centerLon = Number(match.campus.longitude);
+                radius = match.campus.radiusMeters;
+                accuracyThreshold = match.campus.gpsAccuracyThresholdMeters;
+                locationLabel = match.campus.name;
             }
         }
         if (input.accuracy > accuracyThreshold) {

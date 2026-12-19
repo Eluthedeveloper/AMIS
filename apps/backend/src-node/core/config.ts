@@ -32,12 +32,12 @@ export function isInsecureSecret(value: string | undefined): boolean {
  * TRUST_PROXY=1 (or a proxy CIDR/hop count) when running behind a reverse proxy.
  */
 export function trustProxySetting(): boolean | number | string {
-  const raw = (env('TRUST_PROXY') ?? '').trim();
-  if (!raw || raw === 'false') return false;
+  const raw = (env('TRUST_PROXY') ?? '').trim().toLowerCase();
+  if (!raw || raw === 'false' || raw === '0') return false;
   if (raw === 'true') return true;
   const hops = Number(raw);
   if (Number.isInteger(hops) && hops >= 0) return hops;
-  return raw;
+  return (env('TRUST_PROXY') ?? '').trim();
 }
 
 /**
@@ -72,7 +72,8 @@ export function ensureSecrets(): void {
       'REDIS_URL must be set in production so rate limiting is shared and survives restarts',
     );
   }
-  if (process.env.TRUST_PROXY === 'true') {
+  const trustProxy = trustProxySetting();
+  if (trustProxy === true) {
     throw new Error(
       'TRUST_PROXY=true trusts every hop. Set TRUST_PROXY to a proxy hop count or CIDR list in production',
     );

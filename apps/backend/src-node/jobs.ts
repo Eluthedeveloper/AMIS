@@ -41,7 +41,7 @@ export function startJobs(log: FastifyBaseLogger): JobsHandle {
         const signOuts = await services.attendance.processMissingSignOuts();
         if (missed.marked > 0 || signOuts.marked > 0) {
           log.info(
-            `Attendance monitor: ${missed.marked} missed lecture(s), ${signOuts.marked} missing sign-out(s) for ${missed.date}`,
+            `Attendance monitor: ${missed.marked} missed lecture(s), ${signOuts.marked} missing sign-out(s) for ${missed.dates.join(', ')}`,
           );
         }
       });

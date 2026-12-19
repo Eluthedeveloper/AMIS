@@ -30,10 +30,10 @@ async function main() {
   const pool = createPool({
     host: process.env.DB_HOST ?? 'localhost',
     port: Number(process.env.DB_PORT ?? 3306),
-    user: process.env.DB_USER ?? 'bva',
+    user: process.env.DB_USER ?? 'bva_att',
     password: process.env.DB_PASSWORD ?? 'bva_password',
     database: process.env.DB_NAME ?? 'bva_attendance',
-    allowPublicKeyRetrieval: process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL !== 'false',
+    allowPublicKeyRetrieval: process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL === 'true',
     timezone: 'Z',
   });
   const db = drizzle(pool, { schema, mode: 'default' });
