@@ -1,0 +1,32 @@
+{
+  "name": "bright-victory-academy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Bright Victory Academy Lecture Schedule & Teacher Monitoring System",
+  "workspaces": [
+    "apps/backend",
+    "apps/frontend"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c blue,green \"npm run dev -w @bva/backend\" \"npm run dev -w @bva/frontend\"",
+    "build": "npm run build -w @bva/backend && npm run build -w @bva/frontend",
+    "typecheck": "npm run typecheck -w @bva/backend && npm run typecheck -w @bva/frontend",
+    "test": "npm run test -w @bva/backend && npm run test -w @bva/frontend",
+    "lint": "npm run lint -w @bva/backend && npm run lint -w @bva/frontend",
+    "db:generate": "npm run db:generate -w @bva/backend",
+    "db:migrate": "npm run db:migrate -w @bva/backend",
+    "db:seed": "npm run db:seed -w @bva/backend",
+    "postinstall": "node scripts/link-drizzle-orm.cjs"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "overrides": {
+    "@esbuild-kit/core-utils": {
+      "esbuild": "^0.25.12"
+    }
+  }
+}

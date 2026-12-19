@@ -1,0 +1,34 @@
+{
+  "version": "7",
+  "dialect": "mysql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "5",
+      "when": 1796416660637,
+      "tag": "0000_bumpy_the_call",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "5",
+      "when": 1796582848986,
+      "tag": "0001_faithful_sway",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1796657712849,
+      "tag": "0002_staff_attendance",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "5",
+      "when": 1797000771971,
+      "tag": "0003_tranquil_xavin",
+      "breakpoints": true
+    }
+  ]
+}

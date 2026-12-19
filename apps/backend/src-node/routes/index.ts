@@ -1,0 +1,44 @@
+import { FastifyInstance } from 'fastify';
+import { healthRoutes } from './health';
+import { metricsRoutes } from './metrics';
+import { authRoutes } from './auth';
+import { userRoutes } from './users';
+import { teacherRoutes } from './teachers';
+import { academicRoutes } from './academic';
+import { campusRoutes } from './campuses';
+import { scheduleRoutes } from './schedules';
+import { attendanceRoutes } from './attendance';
+import { geolocationRoutes } from './geolocation';
+import { qrRoutes } from './qr';
+import { correctionRoutes } from './corrections';
+import { substituteRoutes } from './substitutes';
+import { adminRoutes } from './admin';
+import { reportRoutes } from './reports';
+import { notificationRoutes } from './notifications';
+import { settingsRoutes } from './settings';
+import { auditRoutes } from './audit';
+import { staffAttendanceRoutes } from './staff-attendance';
+import { staffRoutes } from './staff';
+
+export async function registerRoutes(app: FastifyInstance): Promise<void> {
+  await app.register(healthRoutes);
+  await app.register(metricsRoutes);
+  await app.register(authRoutes);
+  await app.register(userRoutes);
+  await app.register(teacherRoutes);
+  await app.register(academicRoutes);
+  await app.register(campusRoutes);
+  await app.register(scheduleRoutes);
+  await app.register(attendanceRoutes);
+  await app.register(geolocationRoutes);
+  await app.register(qrRoutes);
+  await app.register(correctionRoutes);
+  await app.register(substituteRoutes);
+  await app.register(adminRoutes);
+  await app.register(reportRoutes);
+  await app.register(notificationRoutes);
+  await app.register(settingsRoutes);
+  await app.register(auditRoutes);
+  await app.register(staffRoutes);
+  await app.register(staffAttendanceRoutes);
+}

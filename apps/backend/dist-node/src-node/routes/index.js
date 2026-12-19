@@ -1,0 +1,46 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.registerRoutes = registerRoutes;
+const health_1 = require("./health");
+const metrics_1 = require("./metrics");
+const auth_1 = require("./auth");
+const users_1 = require("./users");
+const teachers_1 = require("./teachers");
+const academic_1 = require("./academic");
+const campuses_1 = require("./campuses");
+const schedules_1 = require("./schedules");
+const attendance_1 = require("./attendance");
+const geolocation_1 = require("./geolocation");
+const qr_1 = require("./qr");
+const corrections_1 = require("./corrections");
+const substitutes_1 = require("./substitutes");
+const admin_1 = require("./admin");
+const reports_1 = require("./reports");
+const notifications_1 = require("./notifications");
+const settings_1 = require("./settings");
+const audit_1 = require("./audit");
+const staff_attendance_1 = require("./staff-attendance");
+const staff_1 = require("./staff");
+async function registerRoutes(app) {
+    await app.register(health_1.healthRoutes);
+    await app.register(metrics_1.metricsRoutes);
+    await app.register(auth_1.authRoutes);
+    await app.register(users_1.userRoutes);
+    await app.register(teachers_1.teacherRoutes);
+    await app.register(academic_1.academicRoutes);
+    await app.register(campuses_1.campusRoutes);
+    await app.register(schedules_1.scheduleRoutes);
+    await app.register(attendance_1.attendanceRoutes);
+    await app.register(geolocation_1.geolocationRoutes);
+    await app.register(qr_1.qrRoutes);
+    await app.register(corrections_1.correctionRoutes);
+    await app.register(substitutes_1.substituteRoutes);
+    await app.register(admin_1.adminRoutes);
+    await app.register(reports_1.reportRoutes);
+    await app.register(notifications_1.notificationRoutes);
+    await app.register(settings_1.settingsRoutes);
+    await app.register(audit_1.auditRoutes);
+    await app.register(staff_1.staffRoutes);
+    await app.register(staff_attendance_1.staffAttendanceRoutes);
+}
+//# sourceMappingURL=index.js.map
